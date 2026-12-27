@@ -1,0 +1,98 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>RoomViz</title>
+<style>
+:root{color-scheme:light dark}
+body{font:16px system-ui;max-width:640px;margin:0 auto;padding:16px}
+h2{font-size:14px;margin:18px 0 6px}
+button,.btn{font:inherit;padding:9px 13px;border:1px solid #8886;border-radius:9px;background:#8881;color:inherit;text-decoration:none;display:inline-block}
+button.on,button.go{background:#2563eb;color:#fff}button:disabled{opacity:.4}
+.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+input[type=file]{display:none}
+textarea,input[type=password],input[type=range]{width:100%;box-sizing:border-box;font:inherit}
+textarea,input[type=password]{padding:9px;border-radius:9px}
+img{width:100%;border-radius:9px;display:block}
+.cmp{position:relative}.cmp img+img{position:absolute;inset:0;height:100%;object-fit:cover}
+.hist img{width:90px}
+</style>
+<div id=root>Loading...</div>
+<script src="https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js" integrity="sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js" integrity="sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.js" integrity="sha384-iPOMe3E8jVgp/PepuDy7lJvw7L/QP97X5POfi+X1EVyDVQi8Kuv/MooNVB5OFXVN" crossorigin="anonymous"></script>
+<script>
+const {useState}=React, html=htm.bind(React.createElement);
+const MODEL='gemini-3.1-flash-image';
+const STYLES=['Japandi','Mid-century','Modern British','Scandinavian','Industrial','Warm minimal','Maximalist'];
+const CHANGES=['Furniture','Wall colour','Lighting','Flooring','Curtains & rugs','Plants & art','Declutter'];
+const store={get:()=>{try{return localStorage.getItem('rv-key')||''}catch{return ''}},
+ set:v=>{try{v?localStorage.setItem('rv-key',v):localStorage.removeItem('rv-key')}catch{}}};
+
+function load(file){return new Promise((ok,no)=>{const u=URL.createObjectURL(file), i=new Image();
+ i.onload=()=>{const k=Math.min(1,1600/Math.max(i.naturalWidth,i.naturalHeight)), c=document.createElement('canvas');
+  c.width=Math.round(i.naturalWidth*k);c.height=Math.round(i.naturalHeight*k);c.getContext('2d').drawImage(i,0,0,c.width,c.height);
+  URL.revokeObjectURL(u);ok(c.toDataURL('image/jpeg',.9))};
+ i.onerror=()=>no(new Error('Could not read that image.'));i.src=u})}
+const part=d=>({inlineData:{mimeType:d.slice(5,d.indexOf(';')),data:d.split(',')[1]}});
+
+async function render(key,base,ref,style,changes,notes){
+ const p=['Edit the first photo, a real room in my home, into a photorealistic redesign.',
+  'Keep the same camera viewpoint, room dimensions, walls, windows, doors and ceiling.',
+  "Furniture must be realistically scaled, sit on the floor plane and match the room's light."];
+ if(style)p.push(`Style: ${style}.`);
+ if(changes.length)p.push(`Change only: ${changes.join(', ')}. Leave everything else as it is.`);
+ if(ref)p.push('Place the furniture item from the second photo into the room, keeping its design and colour.');
+ if(notes)p.push(`My instructions, which take priority: ${notes}`);
+ const body={contents:[{role:'user',parts:[{text:p.join(' ')},part(base),...(ref?[part(ref)]:[])]}],
+  generationConfig:{responseModalities:['TEXT','IMAGE']},store:false};
+ const call=()=>fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`,
+  {method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify(body)});
+ let r=await call(), j=await r.json();
+ if(r.status===400&&JSON.stringify(j).includes('\\"store\\"')){delete body.store;r=await call();j=await r.json()}
+ if(!r.ok)throw new Error(`Google ${r.status}: ${j.error?.message||'request failed'}`);
+ const parts=(j.candidates?.[0]?.content?.parts||[]).filter(x=>!x.thought);
+ const img=parts.map(x=>x.inlineData).filter(Boolean).pop();
+ if(!img)throw new Error(parts.map(x=>x.text).join(' ')||'No image returned. Try rewording.');
+ return `data:${img.mimeType};base64,${img.data}`;
+}
+
+const Pick=({id,label,onFile,capture})=>html`<label className="btn">${label}<input id=${id} type="file" accept="image/*" capture=${capture}
+ onChange=${e=>{const f=e.target.files[0];e.target.value='';f&&onFile(f)}}/></label>`;
+const Chips=({list,on,toggle})=>html`<div className="row">${list.map(n=>html`<button key=${n} aria-pressed=${on(n)}
+ className=${on(n)?'on':''} onClick=${()=>toggle(n)}>${n}</button>`)}</div>`;
+
+function App(){
+ const [key,setKey]=useState(store.get), [draft,setDraft]=useState('');
+ const [base,setBase]=useState(null), [ref,setRef]=useState(null);
+ const [style,setStyle]=useState(''), [changes,setChanges]=useState([]), [notes,setNotes]=useState('');
+ const [busy,setBusy]=useState(false), [msg,setMsg]=useState(''), [shots,setShots]=useState([]);
+ const [cur,setCur]=useState(null), [cut,setCut]=useState(0);
+ const pick=set=>async f=>{try{set(await load(f));setMsg('')}catch(e){setMsg(e.message)}};
+ if(!key)return html`<div><h1>RoomViz</h1><p>Paste your Google AI Studio key. It is saved in this browser only.</p>
+  <input type="password" autoComplete="off" value=${draft} onChange=${e=>setDraft(e.target.value)}/>
+  <p><button className="go" disabled=${!draft.trim()} onClick=${()=>{store.set(draft.trim());setKey(draft.trim())}}>Save</button></p></div>`;
+ async function go(){
+  if(!style&&!changes.length&&!notes.trim()&&!ref){setMsg('Pick a style or change, or describe it.');return}
+  setBusy(true);setMsg('Rendering...');
+  try{const after=await render(key,base,ref,style,changes,notes.trim()), shot={before:base,after};
+   setShots(s=>[shot,...s]);setCur(shot);setCut(0);setMsg('')}
+  catch(e){setMsg(e.message)}finally{setBusy(false)}
+ }
+ return html`<div><h1>RoomViz</h1>
+  <div className="row"><${Pick} id="shot" label="Take photo" capture="environment" onFile=${pick(setBase)}/>
+   <${Pick} id="lib" label="Photo or screenshot" onFile=${pick(setBase)}/></div>
+  ${base&&html`<p><img src=${base} alt="Current room"/></p>`}
+  <h2>Style</h2><${Chips} list=${STYLES} on=${n=>style===n} toggle=${n=>setStyle(style===n?'':n)}/>
+  <h2>Change</h2><${Chips} list=${CHANGES} on=${n=>changes.includes(n)} toggle=${n=>setChanges(c=>c.includes(n)?c.filter(x=>x!==n):[...c,n])}/>
+  <h2>Details</h2><textarea rows="2" value=${notes} placeholder="e.g. walnut media unit on the left wall" onChange=${e=>setNotes(e.target.value)}></textarea>
+  <div className="row"><${Pick} id="ref" label="Add a furniture photo" onFile=${pick(setRef)}/>
+   ${ref&&html`<button onClick=${()=>setRef(null)}>Remove furniture</button>`}</div>
+  <p><button className="go" disabled=${!base||busy} onClick=${go}>Visualise</button></p>
+  <p role="status">${msg}</p>
+  ${cur&&html`<div><div className="cmp"><img src=${cur.before} alt="Before"/><img src=${cur.after} alt="After" style=${{clipPath:`inset(0 0 0 ${cut}%)`}}/></div>
+   <input type="range" aria-label="Before and after" min="0" max="100" value=${cut} onChange=${e=>setCut(+e.target.value)}/>
+   <div className="row"><button onClick=${()=>{setBase(cur.after);setNotes('');scrollTo(0,0)}}>Keep editing</button>
+    <a className="btn" href=${cur.after} download="room.png">Download</a></div></div>`}
+  <div className="row hist">${shots.map((s,i)=>html`<img key=${i} src=${s.after} alt="Earlier result" onClick=${()=>{setCur(s);setCut(0)}}/>`)}</div>
+  <p><button onClick=${()=>{store.set('');setKey('');setDraft('')}}>Forget key</button></p></div>`;
+}
+ReactDOM.createRoot(document.getElementById('root')).render(html`<${App}/>`);
+</script>
